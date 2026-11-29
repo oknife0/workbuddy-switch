@@ -540,6 +540,29 @@ export function importAccounts(fileText: string, indexes: number[]): Promise<Imp
   return call("import_accounts", { fileText, indexes });
 }
 
+/** 取货码状态（不消耗），桌面端专用。 */
+export function verifyRedeemCode(
+  code: string,
+  server?: string,
+): Promise<{ ok: boolean; status: "unused" | "used" | "revoked"; bundleName: string; count: number }> {
+  return call("verify_redeem_code", server ? { code, server } : { code });
+}
+
+/** 取货码兑换：拉取账号包并直接并入账号库。 */
+export function redeemAccounts(
+  code: string,
+  server?: string,
+): Promise<{
+  ok: boolean;
+  total: number;
+  imported: number;
+  skipped: number;
+  overwritten: number;
+  accounts: { email: string; nickname: string; uid: string }[];
+}> {
+  return call("redeem_accounts", server ? { code, server } : { code });
+}
+
 export function switchAccount(args: {
   accountId: string;
   restart?: boolean;

@@ -11,7 +11,7 @@ use wb_switch_core::modules::{
     account, auth_file, checkin, codebuddy_cli, codebuddy_cn_ide, codebuddy_ide,
     codebuddy_ide_session, codebuddy_ide_session_sync, credit_usage, credits, error_log,
     export_import, jetbrains, limits, notifications, oauth, process, rate_limit_events,
-    rate_limit_hook, refresh, rotate, session, session_groups, switch, token_stats, travel, update,
+    rate_limit_hook, redeem, refresh, rotate, session, session_groups, switch, token_stats, travel, update,
     variant::WbVariant, vscode_ext, vscode_session, vscode_session_sync,
 };
 
@@ -508,6 +508,54 @@ pub fn import_accounts(file_text: String, indexes: Vec<usize>) -> Result<Value, 
         "skipped": result.skipped,
         "overwritten": result.overwritten,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// 取货码兑换
+// ---------------------------------------------------------------------------
+
+/// POST /api/redeem —— 用取货码兑换账号：拉取密文 → 本地解密 → 直接并入账号库。
+#[tauri::command]
+pub async fn redeem_accounts(code: String, server: Option<String>) -> Result<Value, String> {
+    let base = server
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| redeem::DEFAULT_SERVER.to_string());
+
+    let records = redeem::redeem(&base, &code).await?;
+    let text = serde_json::to_string(&records).map_err(|e| format!("账号包序列化失败：{e}"))?;
+    let indexes: Vec<usize> = (0..records.len()).collect();
+    let result = export_import::import_accounts(&text, &indexes)?;
+
+    let listed: Vec<Value> = records
+        .iter()
+        .map(|item| {
+            json!({
+                "email": account::display_value(item, "email"),
+                "nickname": account::display_value(item, "nickname"),
+                "uid": account::display_value(item, "uid"),
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "ok": true,
+        "total": records.len(),
+        "imported": result.imported,
+        "skipped": result.skipped,
+        "overwritten": result.overwritten,
+        "accounts": listed,
+    }))
+}
+
+/// POST /api/redeem/verify —— 只查询取货码状态，不消耗。
+#[tauri::command]
+pub async fn verify_redeem_code(code: String, server: Option<String>) -> Result<Value, String> {
+    let base = server
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| redeem::DEFAULT_SERVER.to_string());
+    redeem::verify(&base, &code).await
 }
 
 /// 打开系统设置授权面板。默认「完全磁盘访问」（该 anchor 各版本均有效）；
