@@ -7,6 +7,7 @@ import {
   ExternalLink,
   KeyRound,
   Loader2,
+  Search,
   ShoppingBag,
   ShoppingCart,
 } from "lucide-react";
@@ -14,8 +15,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { asError, isWebui, redeemAccounts, verifyRedeemCode } from "@/lib/api";
-import { createOrder, listPackages } from "@/lib/store-api";
+import { createOrder, getOrderByPickupCode, listPackages } from "@/lib/store-api";
+import { formatPickupCode, formatYuan } from "@/lib/store-format";
 import type { Order, Package } from "@/lib/store-types";
+import { OrderStatusBadge } from "@/components/store/OrderStatusBadge";
 import { PackageCard } from "@/components/store/PackageCard";
 import { PayQrDialog } from "@/components/store/PayQrDialog";
 
@@ -41,6 +44,14 @@ function formatCode(raw: string): string {
 
 const digitCount = (code: string) => code.replace(/[^A-Z0-9]/g, "").length;
 
+/** 取货码输入框自动分组：ABCD-2345（8 位大写，无 0/O/1/I）。 */
+function formatPickupInput(raw: string): string {
+  const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  const head = clean.slice(0, 4);
+  const tail = clean.slice(4);
+  return tail ? `${head}-${tail}` : head;
+}
+
 export default function StorePage() {
   const navigate = useNavigate();
 
@@ -59,7 +70,14 @@ export default function StorePage() {
   const [creating, setCreating] = useState(false);
   const [payOrder, setPayOrder] = useState<Order | null>(null);
 
+  // —— 凭取货码查订单状态（买家免登录自助查询）——
+  const [lookupCode, setLookupCode] = useState("");
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupResult, setLookupResult] = useState<Order | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
   const ready = digitCount(code) >= 16;
+  const lookupReady = digitCount(lookupCode) >= 8;
   const serverArg = server.trim() || undefined;
 
   useEffect(() => {
@@ -118,6 +136,25 @@ export default function StorePage() {
     }
   };
 
+  const onLookup = async () => {
+    if (!lookupReady) return setLookupError("取货码应为 8 位字符");
+    setLookupLoading(true);
+    setLookupResult(null);
+    setLookupError(null);
+    try {
+      const order = await getOrderByPickupCode(lookupCode);
+      if (!order) {
+        setLookupError("未找到该取货码对应的订单");
+      } else {
+        setLookupResult(order);
+      }
+    } catch (e) {
+      setLookupError(asError(e));
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
   return (
     <div className="mx-auto w-full max-w-2xl px-6 py-8">
       <header className="mb-6">
@@ -164,6 +201,71 @@ export default function StorePage() {
         <p className="mt-2 text-xs text-muted-foreground">
           应付金额为套餐价加尾数（用于到账核对），10 分钟未付款会自动解锁。
         </p>
+      </section>
+
+      {/* 凭取货码查订单（买家免登录自助查询） */}
+      <section className="mt-5 rounded-xl border bg-card p-5">
+        <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+          <Search className="size-4 text-muted-foreground" />
+          凭取货码查订单
+        </div>
+        <div className="flex gap-2">
+          <Input
+            value={lookupCode}
+            onChange={(e) => {
+              setLookupCode(formatPickupInput(e.target.value));
+              setLookupResult(null);
+              setLookupError(null);
+            }}
+            placeholder="8 位取货码，例如 ABCD-2345"
+            spellCheck={false}
+            autoComplete="off"
+            className="font-mono tracking-[0.12em]"
+          />
+          <Button variant="outline" onClick={onLookup} disabled={!lookupReady || lookupLoading}>
+            {lookupLoading ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : null}
+            查询
+          </Button>
+        </div>
+
+        {lookupError && <p className="mt-3 text-sm text-destructive">{lookupError}</p>}
+
+        {lookupResult && (
+          <div className="mt-4 rounded-lg border bg-muted/30 p-4 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">取货码</span>
+              <span className="font-mono font-semibold">{formatPickupCode(lookupResult.pickupCode)}</span>
+            </div>
+            <div className="mt-2 flex items-center justify-between">
+              <span className="text-muted-foreground">订单状态</span>
+              <OrderStatusBadge status={lookupResult.status} />
+            </div>
+            <div className="mt-2 flex items-center justify-between">
+              <span className="text-muted-foreground">套餐</span>
+              <span>{lookupResult.packageName}</span>
+            </div>
+            <div className="mt-2 flex items-center justify-between">
+              <span className="text-muted-foreground">应付金额</span>
+              <span className="tabular-nums">{formatYuan(lookupResult.amountCents)}</span>
+            </div>
+
+            {lookupResult.status === "code_issued" && lookupResult.redeemCode ? (
+              <div className="mt-3 rounded-md border border-emerald-500/25 bg-emerald-500/5 p-3">
+                <div className="text-xs text-emerald-700 dark:text-emerald-400">兑换码</div>
+                <div className="mt-1 break-all font-mono text-base font-semibold tracking-widest">
+                  {lookupResult.redeemCode}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">复制后到下方「兑换码」处导入账号。</p>
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-muted-foreground">
+                {lookupResult.status === "pending_payment"
+                  ? "订单待支付，卖家确认到账后这里会显示兑换码。"
+                  : "当前状态暂无兑换码。"}
+              </p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* 兑换区（保留原有 redeem 逻辑，术语从「取货码」统一为「兑换码」） */}

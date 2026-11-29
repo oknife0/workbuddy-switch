@@ -32,19 +32,21 @@ BEGIN
     RAISE EXCEPTION '套餐不存在或已下架';
   END IF;
 
-  -- 生成 8 位取货码（字符集 23456789ABCDEFGHJKLMNPQRSTUVWXYZ，无 0/O/1/I）。
-  -- 唯一性由 orders_pickup_code_uniq 唯一索引兜底，撞码时重试。
-  LOOP
-    v_pickup_code := '';
-    FOR i IN 1..8 LOOP
-      v_pickup_code := v_pickup_code ||
-        substr('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', (floor(random() * 32)::int) + 1, 1);
-    END LOOP;
-    EXIT WHEN NOT EXISTS (SELECT 1 FROM orders WHERE pickup_code = v_pickup_code);
-  END LOOP;
-
   -- 金额锁单：尾数从 1 分递增到 100 分，撞唯一约束则 +0.01 继续。
+  -- 取货码在每次重试循环内重新生成，避免携带已冲突的取货码反复撞
+  -- orders_pickup_code_uniq 唯一索引（并发下 INSERT 的 unique_violation
+  -- 可能来自金额部分唯一索引，也可能来自取货码唯一索引）。
   WHILE v_surcharge <= 100 LOOP
+    -- 生成 8 位取货码（字符集 23456789ABCDEFGHJKLMNPQRSTUVWXYZ，无 0/O/1/I）。
+    LOOP
+      v_pickup_code := '';
+      FOR i IN 1..8 LOOP
+        v_pickup_code := v_pickup_code ||
+          substr('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', (floor(random() * 32)::int) + 1, 1);
+      END LOOP;
+      EXIT WHEN NOT EXISTS (SELECT 1 FROM orders WHERE pickup_code = v_pickup_code);
+    END LOOP;
+
     v_amount := v_pkg.price_cents + v_surcharge;
     BEGIN
       INSERT INTO orders (
@@ -59,7 +61,7 @@ BEGIN
       RETURN;
     EXCEPTION
       WHEN unique_violation THEN
-        -- 金额被占用（取货码撞码概率极低，这里统一按金额重试）。
+        -- 金额或取货码撞唯一索引；下一次循环会重新生成取货码并把尾数 +0.01。
         v_surcharge := v_surcharge + 1;
     END;
   END LOOP;
@@ -82,7 +84,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION '订单不存在';
   END IF;
-  IF v_order.status = 'expired' THEN
+  IF v_order.status = 'expired'
+     OR (v_order.status = 'pending_payment' AND v_order.expired_at <= now()) THEN
     RAISE EXCEPTION '订单已超时，金额已解锁，请重新下单';
   END IF;
   IF v_order.status <> 'pending_payment' THEN
@@ -196,6 +199,7 @@ RETURNS TABLE (
 )
 LANGUAGE sql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 STABLE
 AS $$
   SELECT pickup_code, package_name, amount_cents, status,
