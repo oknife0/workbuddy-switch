@@ -191,6 +191,24 @@ jobs:
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > .npmrc
           npm publish --access public --registry=https://registry.npmjs.org
 
+      # 手动触发（workflow_dispatch）打测试安装包时通常没有 updater 签名私钥，而
+      # tauri.conf.json 里 createUpdaterArtifacts=true 会让 tauri build 收尾时强制对
+      # updater 归档签名，缺密钥直接 exit 1（exe/NSIS 已产出但 upload-artifact 未执行）。
+      # 仓库变量 CREATE_UPDATER_ARTIFACTS=false 时，先临时把该开关置 false 再打包，
+      # 跳过 updater 归档生成；tag 发布（refs/tags/v*）始终保留签名流程，不受影响。
+      - name: Disable updater artifacts (no signing key)
+        if: vars.PUBLISH_APP != 'false' && vars.CREATE_UPDATER_ARTIFACTS == 'false' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const confPath = 'src-tauri/tauri.conf.json';
+          const cfg = JSON.parse(fs.readFileSync(confPath, 'utf8'));
+          cfg.bundle.createUpdaterArtifacts = false;
+          fs.writeFileSync(confPath, JSON.stringify(cfg, null, 2) + '\n');
+          console.log('tauri.conf.json: createUpdaterArtifacts -> false');
+          NODE
+
       # 桌面 App（mac app / nsis exe / deb + AppImage）
       # 仓库变量 PUBLISH_APP=false 时整段跳过：纯 npm/CLI 改动可只发 npm 不发桌面 App；
       # 恢复为 true 后重跑本工作流即可幂等补发（与 PUBLISH_NPM 对称）。
@@ -232,7 +250,7 @@ jobs:
           fi
 
       - name: Generate updater manifest
-        if: matrix.update_arch != '' && vars.PUBLISH_APP != 'false'
+        if: matrix.update_arch != '' && vars.PUBLISH_APP != 'false' && (vars.CREATE_UPDATER_ARTIFACTS != 'false' || github.event_name != 'workflow_dispatch')
         shell: bash
         env:
           UPDATE_OS: ${{ matrix.update_os }}
