@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { BrowserRouter, HashRouter, Navigate, NavLink, Outlet, Route, Routes } from "react-router-dom";
-import { ArrowUp, Link2, Loader2, MessagesSquare, Play, Receipt, Settings, ShoppingBag, Sparkles, User } from "lucide-react";
+import { ArrowUp, ClipboardList, Link2, Loader2, MessagesSquare, Play, Settings, ShoppingBag, Sparkles, User } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import * as api from "@/lib/api";
@@ -335,7 +335,7 @@ function Layout() {
               )
             }
           >
-            <Receipt className="size-4" />
+            <ClipboardList className="size-4" />
             订单管理
           </NavLink>
           <NavLink

@@ -1,77 +1,57 @@
 /**
- * 半自动发卡功能的类型定义与状态枚举。
+ * 发卡（购买与兑换）模块的类型定义。
  *
- * 金额一律用「分」(cents) 存储，展示时用 store-format.ts 转成「元」。
- * 状态枚举与 db/cloud-schema.sql 中 orders.status 保持一致。
+ * 与 cloud/schema.sql 的列一一对应，金额统一使用「分」(cents)。
  */
 
-/** 订单状态枚举。 */
 export type OrderStatus =
-  | "pending_payment" // 待支付
-  | "code_issued"     // 已发码
-  | "redeemed"        // 已兑换
-  | "cancelled"       // 已取消
-  | "expired"         // 已超时
-  | "refunded"        // 已退款
-  | "exception";      // 异常
+  | "pending_payment"
+  | "code_issued"
+  | "redeemed"
+  | "cancelled"
+  | "expired"
+  | "refunded"
+  | "exception";
 
-/** 套餐。 */
 export type Package = {
-  id: string;
+  id: number;
   name: string;
-  description: string;
-  /** 套餐价（分）。 */
-  priceCents: number;
-  /** 包含的账号数量。 */
-  accountCount: number;
-  active: boolean;
+  description: string | null;
+  price_cents: number;
+  sort_order: number;
+  enabled: boolean;
+  created_at: string;
 };
 
-/** 订单。 */
-export type Order = {
-  id: string;
-  /** 8 位取货码，无 0/O/1/I。 */
-  pickupCode: string;
-  packageId: string;
-  /** 下单时的套餐名快照。 */
-  packageName: string;
-  /** 套餐价（分）。 */
-  priceCents: number;
-  /** 尾数（分），0.01~1.00 元，用于金额锁单去重。 */
-  surchargeCents: number;
-  /** 应付金额（分）= 套餐价 + 尾数。 */
-  amountCents: number;
+export type SellerPublicConfig = {
+  alipay_qr_url: string | null;
+  order_ttl_minutes: number;
+};
+
+export type StoreOrder = {
+  id: number;
+  pickup_code: string;
+  package_id: number | null;
+  package_name: string;
+  package_price_cents: number;
+  payable_amount_cents: number;
+  amount_offset_cents: number;
   status: OrderStatus;
-  /** 发码后的 16 位兑换码。 */
-  redeemCode?: string;
-  /** 创建时间（毫秒时间戳）。 */
-  createdAt: number;
-  paidAt?: number;
-  issuedAt?: number;
-  redeemedAt?: number;
-  /** 锁单过期时间（毫秒时间戳），10 分钟未付款自动释放金额。 */
-  expiredAt: number;
-  note?: string;
+  redeem_code: string | null;
+  buyer_note: string | null;
+  expires_at: string | null;
+  paid_at: string | null;
+  issued_at: string | null;
+  redeemed_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
-/** 收款码配置。 */
-export type SellerConfig = {
-  payeeName: string;
-  /** 收款码图片 URL（本地 mock 可为空）。 */
-  qrImageUrl: string;
-  /** 转账备注模板，{pickupCode} 会被替换为真实取货码。 */
-  remarkTemplate: string;
-};
-
-/** 订单列表查询条件。 */
-export type OrderQuery = {
-  status?: OrderStatus | "all";
-  keyword?: string;
-};
-
-/** 订单状态展示信息。 */
-export type OrderStatusMeta = {
-  label: string;
-  /** 映射到 @/components/ui/badge 的 variant。 */
-  tone: "default" | "secondary" | "destructive" | "outline" | "success" | "warning";
+/** 后端 RPC 的统一返回形状。 */
+export type StoreRpcResult<T = StoreOrder> = {
+  ok: boolean;
+  error?: string;
+  order?: T;
+  orders?: T[];
+  count?: number;
 };

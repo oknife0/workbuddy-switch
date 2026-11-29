@@ -1,41 +1,35 @@
-import { Check } from "lucide-react";
+import { ShoppingBag } from "lucide-react";
 
-import { cn } from "@/lib/utils";
-import { formatYuan } from "@/lib/store-format";
+import { Button } from "@/components/ui/button";
+import { formatCents } from "@/lib/store-format";
 import type { Package } from "@/lib/store-types";
 
 export function PackageCard({
   pkg,
-  selected,
-  onSelect,
+  busy,
+  onBuy,
 }: {
   pkg: Package;
-  selected: boolean;
-  onSelect: (id: string) => void;
+  busy: boolean;
+  onBuy: (pkg: Package) => void;
 }) {
   return (
-    <button
-      type="button"
-      onClick={() => onSelect(pkg.id)}
-      aria-pressed={selected}
-      className={cn(
-        "relative flex w-full flex-col gap-2 rounded-xl border p-4 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
-        selected
-          ? "border-primary bg-primary/5 ring-1 ring-primary/30"
-          : "border-border bg-card hover:bg-accent/50",
-      )}
-    >
-      {selected ? (
-        <span className="absolute right-3 top-3 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
-          <Check className="size-3.5" />
-        </span>
-      ) : null}
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-medium">{pkg.name}</span>
-        <span className="text-sm font-semibold tabular-nums">{formatYuan(pkg.priceCents)}</span>
+    <div className="flex flex-col rounded-xl border bg-card p-4">
+      <div className="mb-1 flex items-center gap-2">
+        <ShoppingBag className="size-4 shrink-0 text-muted-foreground" />
+        <span className="truncate text-sm font-medium">{pkg.name}</span>
       </div>
-      <p className="text-xs text-muted-foreground">{pkg.description}</p>
-      <p className="text-xs text-muted-foreground">含 {pkg.accountCount} 个账号</p>
-    </button>
+      <div className="mb-3 text-2xl font-semibold tracking-tight">
+        {formatCents(pkg.price_cents)}
+      </div>
+      {pkg.description ? (
+        <p className="mb-4 min-h-9 text-xs leading-5 text-muted-foreground">{pkg.description}</p>
+      ) : (
+        <div className="mb-4 min-h-9" />
+      )}
+      <Button className="mt-auto w-full" disabled={busy} onClick={() => onBuy(pkg)}>
+        立即购买
+      </Button>
+    </div>
   );
 }

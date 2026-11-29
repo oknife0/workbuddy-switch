@@ -9,20 +9,28 @@ import {
   Loader2,
   Search,
   ShoppingBag,
-  ShoppingCart,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { asError, isWebui, redeemAccounts, verifyRedeemCode } from "@/lib/api";
-import { createOrder, getOrderByPickupCode, listPackages } from "@/lib/store-api";
-import { formatPickupCode, formatYuan } from "@/lib/store-format";
-import type { Order, Package } from "@/lib/store-types";
+import { Skeleton } from "@/components/ui/skeleton";
+import { isWebui, redeemAccounts, verifyRedeemCode } from "@/lib/api";
+import { cloudConfigError, cloudConfigured } from "@/lib/cloud";
+import {
+  cancelOrder,
+  createOrder,
+  getOrderByPickup,
+  getSellerPublicConfig,
+  listPackages,
+  markRedeemed,
+} from "@/lib/store-api";
+import { formatCents, normalizePickupCode } from "@/lib/store-format";
+import type { Package, SellerPublicConfig, StoreOrder } from "@/lib/store-types";
 import { OrderStatusBadge } from "@/components/store/OrderStatusBadge";
 import { PackageCard } from "@/components/store/PackageCard";
 import { PayQrDialog } from "@/components/store/PayQrDialog";
 
-/** 商城地址：可用 VITE_SHOP_URL 覆盖，未配置时只展示兑换区。 */
+/** 商城地址：可用 VITE_SHOP_URL 覆盖，未配置时不展示。 */
 const SHOP_URL = (import.meta.env.VITE_SHOP_URL as string | undefined)?.trim() || "";
 
 type RedeemResult = {
@@ -33,7 +41,7 @@ type RedeemResult = {
   accounts: { email: string; nickname: string; uid: string }[];
 };
 
-/** 兑换码输入框自动分组：WBXX-XXXX-XXXX-XXXX-XX */
+/** 兑换码输入自动分组：WBXX-XXXX-XXXX-XXXX-XX */
 function formatCode(raw: string): string {
   const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 18);
   const head = clean.slice(0, 4);
@@ -44,18 +52,14 @@ function formatCode(raw: string): string {
 
 const digitCount = (code: string) => code.replace(/[^A-Z0-9]/g, "").length;
 
-/** 取货码输入框自动分组：ABCD-2345（8 位大写，无 0/O/1/I）。 */
-function formatPickupInput(raw: string): string {
-  const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
-  const head = clean.slice(0, 4);
-  const tail = clean.slice(4);
-  return tail ? `${head}-${tail}` : head;
+function asMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "请求失败";
 }
 
 export default function StorePage() {
   const navigate = useNavigate();
 
-  // —— 兑换区状态（保留原有逻辑）——
+  // —— 手动兑换（16 位兑换码） ——
   const [code, setCode] = useState("");
   const [server, setServer] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -64,34 +68,128 @@ export default function StorePage() {
   const [hint, setHint] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [result, setResult] = useState<RedeemResult | null>(null);
 
-  // —— 下单区状态 ——
+  // —— 套餐购买 ——
   const [packages, setPackages] = useState<Package[]>([]);
-  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [payOrder, setPayOrder] = useState<Order | null>(null);
+  const [packagesLoading, setPackagesLoading] = useState(true);
+  const [packagesError, setPackagesError] = useState<string | null>(null);
+  const [sellerConfig, setSellerConfig] = useState<SellerPublicConfig | null>(null);
+  const [buyingId, setBuyingId] = useState<number | null>(null);
+  const [activeOrder, setActiveOrder] = useState<StoreOrder | null>(null);
+  const [payOpen, setPayOpen] = useState(false);
 
-  // —— 凭取货码查订单状态（买家免登录自助查询）——
-  const [lookupCode, setLookupCode] = useState("");
+  // —— 凭取货码查询 ——
+  const [pickupInput, setPickupInput] = useState("");
+  const [lookupOrder, setLookupOrder] = useState<StoreOrder | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
-  const [lookupResult, setLookupResult] = useState<Order | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupRedeeming, setLookupRedeeming] = useState(false);
 
+  const cloudReady = cloudConfigured();
   const ready = digitCount(code) >= 16;
-  const lookupReady = digitCount(lookupCode) >= 8;
   const serverArg = server.trim() || undefined;
 
-  useEffect(() => {
-    void listPackages().then((list) => {
-      setPackages(list);
-      setSelectedPackageId((prev) => prev ?? list[0]?.id ?? null);
-    });
-  }, []);
-
-  const reset = useCallback(() => {
+  const resetManual = useCallback(() => {
     setResult(null);
     setHint(null);
   }, []);
 
+  // 拉取套餐与卖家公开配置。
+  useEffect(() => {
+    if (!cloudReady) {
+      setPackagesLoading(false);
+      setPackagesError(cloudConfigError());
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const [pkgs, cfg] = await Promise.all([listPackages(), getSellerPublicConfig()]);
+        if (cancelled) return;
+        setPackages(pkgs);
+        setSellerConfig(cfg);
+        setPackagesError(null);
+      } catch (cause) {
+        if (cancelled) return;
+        setPackagesError(asMessage(cause));
+      } finally {
+        if (!cancelled) setPackagesLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudReady]);
+
+  const handleBuy = useCallback(async (pkg: Package) => {
+    setBuyingId(pkg.id);
+    try {
+      const order = await createOrder(pkg.id);
+      setActiveOrder(order);
+      setPayOpen(true);
+    } catch (cause) {
+      toast.error("下单失败", { description: asMessage(cause) });
+    } finally {
+      setBuyingId(null);
+    }
+  }, []);
+
+  /** 兑换（对话框 / 查询区共用）：先复用发货服务导入，再回写云端状态。 */
+  const doRedeem = useCallback(
+    async (order: StoreOrder): Promise<void> => {
+      if (!order.redeem_code) throw new Error("订单缺少兑换码");
+      if (isWebui()) throw new Error("网页版不支持兑换，请使用桌面客户端");
+      const r = await redeemAccounts(order.redeem_code, serverArg);
+      setResult(r);
+      toast.success(`已导入 ${r.imported} 个账号`);
+      try {
+        await markRedeemed(order.pickup_code);
+      } catch {
+        // 回写失败不影响账号已导入的事实，轮询会继续尝试显示最新状态。
+      }
+    },
+    [serverArg],
+  );
+
+  const handleCancel = useCallback(async (order: StoreOrder): Promise<void> => {
+    await cancelOrder(order.pickup_code);
+    toast.info("订单已取消");
+  }, []);
+
+  const handleLookup = useCallback(async () => {
+    const normalized = normalizePickupCode(pickupInput);
+    if (normalized.length < 8) {
+      setLookupError("取货码应为 8 位");
+      setLookupOrder(null);
+      return;
+    }
+    setLookupLoading(true);
+    setLookupError(null);
+    try {
+      const order = await getOrderByPickup(normalized);
+      setLookupOrder(order);
+    } catch (cause) {
+      setLookupOrder(null);
+      setLookupError(asMessage(cause));
+    } finally {
+      setLookupLoading(false);
+    }
+  }, [pickupInput]);
+
+  const handleLookupRedeem = useCallback(async () => {
+    if (!lookupOrder) return;
+    setLookupRedeeming(true);
+    try {
+      await doRedeem(lookupOrder);
+      const latest = await getOrderByPickup(lookupOrder.pickup_code);
+      setLookupOrder(latest);
+    } catch (cause) {
+      toast.error("兑换失败", { description: asMessage(cause) });
+    } finally {
+      setLookupRedeeming(false);
+    }
+  }, [doRedeem, lookupOrder]);
+
+  // —— 手动兑换（16 位兑换码） ——
   const onVerify = async () => {
     if (!ready) return setHint({ tone: "bad", text: "兑换码应为 16 位字符" });
     setChecking(true);
@@ -101,7 +199,7 @@ export default function StorePage() {
       if (r.status === "revoked") return setHint({ tone: "bad", text: "这个兑换码已作废，请联系卖家" });
       setHint({ tone: "ok", text: `可用：${r.bundleName} · 含 ${r.count} 个账号` });
     } catch (e) {
-      setHint({ tone: "bad", text: asError(e) });
+      setHint({ tone: "bad", text: asMessage(e) });
     } finally {
       setChecking(false);
     }
@@ -110,48 +208,15 @@ export default function StorePage() {
   const onRedeem = async () => {
     if (!ready) return setHint({ tone: "bad", text: "兑换码应为 16 位字符" });
     setRedeeming(true);
-    reset();
+    resetManual();
     try {
       const r = await redeemAccounts(code, serverArg);
       setResult(r);
       toast.success(`已导入 ${r.imported} 个账号`);
     } catch (e) {
-      setHint({ tone: "bad", text: asError(e) });
+      setHint({ tone: "bad", text: asMessage(e) });
     } finally {
       setRedeeming(false);
-    }
-  };
-
-  const onBuy = async () => {
-    if (!selectedPackageId) return;
-    setCreating(true);
-    try {
-      const order = await createOrder(selectedPackageId);
-      setPayOrder(order);
-      toast.success("下单成功，请完成转账");
-    } catch (e) {
-      toast.error(asError(e));
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const onLookup = async () => {
-    if (!lookupReady) return setLookupError("取货码应为 8 位字符");
-    setLookupLoading(true);
-    setLookupResult(null);
-    setLookupError(null);
-    try {
-      const order = await getOrderByPickupCode(lookupCode);
-      if (!order) {
-        setLookupError("未找到该取货码对应的订单");
-      } else {
-        setLookupResult(order);
-      }
-    } catch (e) {
-      setLookupError(asError(e));
-    } finally {
-      setLookupLoading(false);
     }
   };
 
@@ -160,125 +225,120 @@ export default function StorePage() {
       <header className="mb-6">
         <h1 className="text-lg font-medium tracking-tight">购买与兑换</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          选择套餐下单，转账后凭取货码核对订单；收到 16 位兑换码后在此导入账号。
+          选购套餐后按金额转账，卖家确认到账自动发码；凭取货码可随时查询订单。
         </p>
       </header>
 
       {isWebui() && (
         <div className="mb-5 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm">
-          网页版不支持兑换，请使用桌面客户端。
+          网页版不支持导入账号，请使用桌面客户端兑换。
         </div>
       )}
 
-      {/* 套餐选择 + 下单 */}
+      {/* —— 套餐购买 —— */}
       <section className="rounded-xl border bg-card p-5">
-        <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+        <div className="mb-3 flex items-center gap-2 text-sm font-medium">
           <ShoppingBag className="size-4 text-muted-foreground" />
-          选择套餐
-        </div>
-        <div className="grid gap-2">
-          {packages.map((pkg) => (
-            <PackageCard
-              key={pkg.id}
-              pkg={pkg}
-              selected={pkg.id === selectedPackageId}
-              onSelect={setSelectedPackageId}
-            />
-          ))}
-        </div>
-        <Button
-          className="mt-4 w-full"
-          disabled={!selectedPackageId || creating}
-          onClick={onBuy}
-        >
-          {creating ? (
-            <Loader2 className="mr-1.5 size-4 animate-spin" />
-          ) : (
-            <ShoppingCart className="mr-1.5 size-4" />
-          )}
-          下单并生成取货码
-        </Button>
-        <p className="mt-2 text-xs text-muted-foreground">
-          应付金额为套餐价加尾数（用于到账核对），10 分钟未付款会自动解锁。
-        </p>
-      </section>
-
-      {/* 凭取货码查订单（买家免登录自助查询） */}
-      <section className="mt-5 rounded-xl border bg-card p-5">
-        <div className="mb-2 flex items-center gap-2 text-sm font-medium">
-          <Search className="size-4 text-muted-foreground" />
-          凭取货码查订单
-        </div>
-        <div className="flex gap-2">
-          <Input
-            value={lookupCode}
-            onChange={(e) => {
-              setLookupCode(formatPickupInput(e.target.value));
-              setLookupResult(null);
-              setLookupError(null);
-            }}
-            placeholder="8 位取货码，例如 ABCD-2345"
-            spellCheck={false}
-            autoComplete="off"
-            className="font-mono tracking-[0.12em]"
-          />
-          <Button variant="outline" onClick={onLookup} disabled={!lookupReady || lookupLoading}>
-            {lookupLoading ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : null}
-            查询
-          </Button>
+          选购套餐
         </div>
 
-        {lookupError && <p className="mt-3 text-sm text-destructive">{lookupError}</p>}
-
-        {lookupResult && (
-          <div className="mt-4 rounded-lg border bg-muted/30 p-4 text-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">取货码</span>
-              <span className="font-mono font-semibold">{formatPickupCode(lookupResult.pickupCode)}</span>
-            </div>
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-muted-foreground">订单状态</span>
-              <OrderStatusBadge status={lookupResult.status} />
-            </div>
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-muted-foreground">套餐</span>
-              <span>{lookupResult.packageName}</span>
-            </div>
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-muted-foreground">应付金额</span>
-              <span className="tabular-nums">{formatYuan(lookupResult.amountCents)}</span>
-            </div>
-
-            {lookupResult.status === "code_issued" && lookupResult.redeemCode ? (
-              <div className="mt-3 rounded-md border border-emerald-500/25 bg-emerald-500/5 p-3">
-                <div className="text-xs text-emerald-700 dark:text-emerald-400">兑换码</div>
-                <div className="mt-1 break-all font-mono text-base font-semibold tracking-widest">
-                  {lookupResult.redeemCode}
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground">复制后到下方「兑换码」处导入账号。</p>
-              </div>
-            ) : (
-              <p className="mt-3 text-xs text-muted-foreground">
-                {lookupResult.status === "pending_payment"
-                  ? "订单待支付，卖家确认到账后这里会显示兑换码。"
-                  : "当前状态暂无兑换码。"}
-              </p>
-            )}
+        {!cloudReady ? (
+          <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+            {cloudConfigError()}
+          </div>
+        ) : packagesError ? (
+          <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-6 text-center text-sm text-destructive">
+            {packagesError}
+          </div>
+        ) : packagesLoading ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Skeleton className="h-40 w-full" />
+            <Skeleton className="h-40 w-full" />
+          </div>
+        ) : packages.length === 0 ? (
+          <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+            暂无上架套餐，请联系卖家
+          </div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {packages.map((pkg) => (
+              <PackageCard key={pkg.id} pkg={pkg} busy={buyingId === pkg.id} onBuy={(p) => void handleBuy(p)} />
+            ))}
           </div>
         )}
       </section>
 
-      {/* 兑换区（保留原有 redeem 逻辑，术语从「取货码」统一为「兑换码」） */}
+      {/* —— 凭取货码查询 —— */}
+      {cloudReady && (
+        <section className="mt-5 rounded-xl border bg-card p-5">
+          <div className="mb-3 flex items-center gap-2 text-sm font-medium">
+            <KeyRound className="size-4 text-muted-foreground" />
+            凭取货码查询订单
+          </div>
+          <div className="flex gap-2">
+            <Input
+              value={pickupInput}
+              onChange={(e) => setPickupInput(normalizePickupCode(e.target.value))}
+              placeholder="8 位取货码"
+              spellCheck={false}
+              autoComplete="off"
+              className="font-mono tracking-[0.14em]"
+            />
+            <Button variant="outline" onClick={() => void handleLookup()} disabled={lookupLoading}>
+              {lookupLoading ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+              查询
+            </Button>
+          </div>
+
+          {lookupError && <p className="mt-3 text-sm text-destructive">{lookupError}</p>}
+
+          {lookupOrder && (
+            <div className="mt-4 rounded-lg border p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  订单 {lookupOrder.pickup_code}
+                  <OrderStatusBadge status={lookupOrder.status} />
+                </div>
+                <span className="text-lg font-semibold">{formatCents(lookupOrder.payable_amount_cents)}</span>
+              </div>
+
+              {lookupOrder.status === "code_issued" && lookupOrder.redeem_code && (
+                <div className="mt-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3">
+                  <div className="text-xs text-muted-foreground">兑换码</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold tracking-[0.08em]">
+                    {lookupOrder.redeem_code}
+                  </div>
+                  <Button
+                    className="mt-3 w-full"
+                    disabled={lookupRedeeming || isWebui()}
+                    onClick={() => void handleLookupRedeem()}
+                  >
+                    {lookupRedeeming ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
+                    一键兑换并导入
+                  </Button>
+                </div>
+              )}
+
+              {lookupOrder.status === "redeemed" && (
+                <p className="mt-3 text-sm text-emerald-600">该订单已兑换完成。</p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* —— 已有兑换码直接导入（16 位发货服务兑换码） —— */}
       <section className="mt-5 rounded-xl border bg-card p-5">
         <div className="mb-2 flex items-center gap-2 text-sm font-medium">
           <KeyRound className="size-4 text-muted-foreground" />
-          兑换码
+          已有兑换码？直接导入
         </div>
+        <p className="mb-3 text-sm text-muted-foreground">适用于卖家已直接提供兑换码的场景。</p>
         <Input
           value={code}
           onChange={(e) => {
             setCode(formatCode(e.target.value));
-            reset();
+            resetManual();
           }}
           placeholder="WBXX-XXXX-XXXX-XXXX-XX"
           spellCheck={false}
@@ -291,7 +351,7 @@ export default function StorePage() {
             {checking ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : null}
             查询
           </Button>
-          <Button onClick={onRedeem} disabled={!ready || redeeming || checking}>
+          <Button onClick={onRedeem} disabled={!ready || redeeming || checking || isWebui()}>
             {redeeming ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : null}
             立即兑换并导入
           </Button>
@@ -331,9 +391,9 @@ export default function StorePage() {
         <section className="mt-5 rounded-xl border bg-card p-5">
           <div className="mb-1 flex items-center gap-2 text-sm font-medium">
             <ShoppingBag className="size-4 text-muted-foreground" />
-            还没有兑换码？
+            前往外部商城
           </div>
-          <p className="mb-3 text-sm text-muted-foreground">前往商城购买，付款后自动发码。</p>
+          <p className="mb-3 text-sm text-muted-foreground">也可以使用外部商城购买。</p>
           <Button variant="outline" onClick={() => window.open(SHOP_URL, "_blank")}>
             打开商城
             <ExternalLink className="ml-1.5 size-4" />
@@ -365,13 +425,16 @@ export default function StorePage() {
         )}
       </section>
 
-      <PayQrDialog
-        order={payOrder}
-        open={payOrder !== null}
-        onOpenChange={(open) => {
-          if (!open) setPayOrder(null);
-        }}
-      />
+      {activeOrder && sellerConfig ? (
+        <PayQrDialog
+          open={payOpen}
+          onOpenChange={setPayOpen}
+          order={activeOrder}
+          sellerConfig={sellerConfig}
+          onRedeem={doRedeem}
+          onCancel={handleCancel}
+        />
+      ) : null}
     </div>
   );
 }
