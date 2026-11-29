@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -8,11 +8,16 @@ import {
   KeyRound,
   Loader2,
   ShoppingBag,
+  ShoppingCart,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { isWebui, redeemAccounts, verifyRedeemCode } from "@/lib/api";
+import { asError, isWebui, redeemAccounts, verifyRedeemCode } from "@/lib/api";
+import { createOrder, listPackages } from "@/lib/store-api";
+import type { Order, Package } from "@/lib/store-types";
+import { PackageCard } from "@/components/store/PackageCard";
+import { PayQrDialog } from "@/components/store/PayQrDialog";
 
 /** 商城地址：可用 VITE_SHOP_URL 覆盖，未配置时只展示兑换区。 */
 const SHOP_URL = (import.meta.env.VITE_SHOP_URL as string | undefined)?.trim() || "";
@@ -25,7 +30,7 @@ type RedeemResult = {
   accounts: { email: string; nickname: string; uid: string }[];
 };
 
-/** 输入框自动分组：WBXX-XXXX-XXXX-XXXX-XX */
+/** 兑换码输入框自动分组：WBXX-XXXX-XXXX-XXXX-XX */
 function formatCode(raw: string): string {
   const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 18);
   const head = clean.slice(0, 4);
@@ -38,6 +43,8 @@ const digitCount = (code: string) => code.replace(/[^A-Z0-9]/g, "").length;
 
 export default function StorePage() {
   const navigate = useNavigate();
+
+  // —— 兑换区状态（保留原有逻辑）——
   const [code, setCode] = useState("");
   const [server, setServer] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -46,8 +53,21 @@ export default function StorePage() {
   const [hint, setHint] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [result, setResult] = useState<RedeemResult | null>(null);
 
+  // —— 下单区状态 ——
+  const [packages, setPackages] = useState<Package[]>([]);
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [payOrder, setPayOrder] = useState<Order | null>(null);
+
   const ready = digitCount(code) >= 16;
   const serverArg = server.trim() || undefined;
+
+  useEffect(() => {
+    void listPackages().then((list) => {
+      setPackages(list);
+      setSelectedPackageId((prev) => prev ?? list[0]?.id ?? null);
+    });
+  }, []);
 
   const reset = useCallback(() => {
     setResult(null);
@@ -55,22 +75,22 @@ export default function StorePage() {
   }, []);
 
   const onVerify = async () => {
-    if (!ready) return setHint({ tone: "bad", text: "取货码应为 16 位字符" });
+    if (!ready) return setHint({ tone: "bad", text: "兑换码应为 16 位字符" });
     setChecking(true);
     try {
       const r = await verifyRedeemCode(code, serverArg);
-      if (r.status === "used") return setHint({ tone: "bad", text: "这个取货码已经被使用过了" });
-      if (r.status === "revoked") return setHint({ tone: "bad", text: "这个取货码已作废，请联系卖家" });
+      if (r.status === "used") return setHint({ tone: "bad", text: "这个兑换码已经被使用过了" });
+      if (r.status === "revoked") return setHint({ tone: "bad", text: "这个兑换码已作废，请联系卖家" });
       setHint({ tone: "ok", text: `可用：${r.bundleName} · 含 ${r.count} 个账号` });
     } catch (e) {
-      setHint({ tone: "bad", text: (e as Error).message || "查询失败" });
+      setHint({ tone: "bad", text: asError(e) });
     } finally {
       setChecking(false);
     }
   };
 
   const onRedeem = async () => {
-    if (!ready) return setHint({ tone: "bad", text: "取货码应为 16 位字符" });
+    if (!ready) return setHint({ tone: "bad", text: "兑换码应为 16 位字符" });
     setRedeeming(true);
     reset();
     try {
@@ -78,9 +98,23 @@ export default function StorePage() {
       setResult(r);
       toast.success(`已导入 ${r.imported} 个账号`);
     } catch (e) {
-      setHint({ tone: "bad", text: (e as Error).message || "兑换失败" });
+      setHint({ tone: "bad", text: asError(e) });
     } finally {
       setRedeeming(false);
+    }
+  };
+
+  const onBuy = async () => {
+    if (!selectedPackageId) return;
+    setCreating(true);
+    try {
+      const order = await createOrder(selectedPackageId);
+      setPayOrder(order);
+      toast.success("下单成功，请完成转账");
+    } catch (e) {
+      toast.error(asError(e));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -89,7 +123,7 @@ export default function StorePage() {
       <header className="mb-6">
         <h1 className="text-lg font-medium tracking-tight">购买与兑换</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          输入取货码，账号会自动解密并加入本机账号列表，无需手动下载文件。
+          选择套餐下单，转账后凭取货码核对订单；收到 16 位兑换码后在此导入账号。
         </p>
       </header>
 
@@ -99,10 +133,44 @@ export default function StorePage() {
         </div>
       )}
 
+      {/* 套餐选择 + 下单 */}
       <section className="rounded-xl border bg-card p-5">
         <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+          <ShoppingBag className="size-4 text-muted-foreground" />
+          选择套餐
+        </div>
+        <div className="grid gap-2">
+          {packages.map((pkg) => (
+            <PackageCard
+              key={pkg.id}
+              pkg={pkg}
+              selected={pkg.id === selectedPackageId}
+              onSelect={setSelectedPackageId}
+            />
+          ))}
+        </div>
+        <Button
+          className="mt-4 w-full"
+          disabled={!selectedPackageId || creating}
+          onClick={onBuy}
+        >
+          {creating ? (
+            <Loader2 className="mr-1.5 size-4 animate-spin" />
+          ) : (
+            <ShoppingCart className="mr-1.5 size-4" />
+          )}
+          下单并生成取货码
+        </Button>
+        <p className="mt-2 text-xs text-muted-foreground">
+          应付金额为套餐价加尾数（用于到账核对），10 分钟未付款会自动解锁。
+        </p>
+      </section>
+
+      {/* 兑换区（保留原有 redeem 逻辑，术语从「取货码」统一为「兑换码」） */}
+      <section className="mt-5 rounded-xl border bg-card p-5">
+        <div className="mb-2 flex items-center gap-2 text-sm font-medium">
           <KeyRound className="size-4 text-muted-foreground" />
-          取货码
+          兑换码
         </div>
         <Input
           value={code}
@@ -161,7 +229,7 @@ export default function StorePage() {
         <section className="mt-5 rounded-xl border bg-card p-5">
           <div className="mb-1 flex items-center gap-2 text-sm font-medium">
             <ShoppingBag className="size-4 text-muted-foreground" />
-            还没有取货码？
+            还没有兑换码？
           </div>
           <p className="mb-3 text-sm text-muted-foreground">前往商城购买，付款后自动发码。</p>
           <Button variant="outline" onClick={() => window.open(SHOP_URL, "_blank")}>
@@ -194,6 +262,14 @@ export default function StorePage() {
           </div>
         )}
       </section>
+
+      <PayQrDialog
+        order={payOrder}
+        open={payOrder !== null}
+        onOpenChange={(open) => {
+          if (!open) setPayOrder(null);
+        }}
+      />
     </div>
   );
 }
