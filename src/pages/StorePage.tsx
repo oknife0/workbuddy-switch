@@ -30,8 +30,10 @@ import { OrderStatusBadge } from "@/components/store/OrderStatusBadge";
 import { PackageCard } from "@/components/store/PackageCard";
 import { PayQrDialog } from "@/components/store/PayQrDialog";
 
-/** 商城地址：可用 VITE_SHOP_URL 覆盖，未配置时不展示。 */
-const SHOP_URL = (import.meta.env.VITE_SHOP_URL as string | undefined)?.trim() || "";
+/** 商城地址：可用 VITE_SHOP_URL 覆盖，默认指向 wbswitch 自建商城。 */
+const DEFAULT_SHOP_URL = "http://47.251.42.206:8090/wbapi/buy";
+const SHOP_URL =
+  (import.meta.env.VITE_SHOP_URL as string | undefined)?.trim() || DEFAULT_SHOP_URL;
 
 type RedeemResult = {
   total: number;

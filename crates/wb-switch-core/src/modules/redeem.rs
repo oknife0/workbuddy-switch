@@ -12,8 +12,10 @@ use sha2::{Digest, Sha256};
 
 /// 默认发货服务地址（可被调用方覆盖）。
 ///
-/// 必须走 HTTPS：网页版兑换依赖 WebCrypto，非安全上下文下 `crypto.subtle` 不可用。
-pub const DEFAULT_SERVER: &str = "https://hudeng.gaobaixin.cn/wbapi";
+/// 注意：网页版兑换依赖 WebCrypto，非安全上下文下 `crypto.subtle` 不可用，
+/// 故网页版走 HTTPS；桌面端（Tauri）不受此限制，可走 HTTP。
+/// 当前指向 wbswitch 自建 wbapi（域名 NS 生效后改用 https://wbswitch.xyz/wbapi）。
+pub const DEFAULT_SERVER: &str = "http://47.251.42.206:8090/wbapi";
 
 /// 密钥派生前缀，必须与服务端保持一致。
 const KEY_PREFIX: &str = "wbs1|";

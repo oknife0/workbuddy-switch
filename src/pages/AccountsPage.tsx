@@ -10,6 +10,7 @@ import {
   QrCode,
   RefreshCw,
   Rows3,
+  ShoppingBag,
   Terminal,
 } from "lucide-react";
 
@@ -946,6 +947,17 @@ export default function AccountsPage() {
             </DemoAction>
           </div>
           <div className="flex items-center gap-1">
+            <DemoAction>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-9 px-2.5 text-primary hover:text-primary"
+                onClick={() => window.open("http://47.251.42.206:8090/wbapi/buy", "_blank")}
+                title="购买 WorkBuddy 账号（付款后自动发码）"
+              >
+                <ShoppingBag />购买账号
+              </Button>
+            </DemoAction>
             <DemoAction>
               <Button variant="ghost" size="sm" className="h-9 px-2.5" onClick={() => setImportOpen(true)} title="从备份文件导入账号">
                 <FileUp />导入备份
